@@ -5,19 +5,19 @@
     17,
     18
   ],
-  "pgvector": "0.8.7",
+  "pgvector": "1.0.0",
   "alpine_digests": {
-    "15": "sha256:71280c83ff4f237f613c69f706729310e1ab65f70f6c06824bc53ba6b7480875",
-    "16": "sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d",
-    "17": "sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73",
-    "18": "sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71"
+    "15": "sha256:4d19eae3dfa404d597863062ea78fcf2874839e43ea13b5e04716d57aa081c2c",
+    "16": "sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf",
+    "17": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0",
+    "18": "sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411"
   },
   "alpine_versions": {
-    "15": "3.24",
-    "16": "3.24",
-    "17": "3.24",
-    "18": "3.24"
+    "15": "3.25",
+    "16": "3.25",
+    "17": "3.25",
+    "18": "3.25"
   },
-  "last_checked_utc": "2026-11-29T14:45:43Z",
+  "last_checked_utc": "2026-12-08T17:27:16Z",
   "latest_alias_target": 18
 }
