@@ -103,14 +103,17 @@ BEGIN
 END $$;
 
 -- Build one index at a time; it must be used, and must find row 42 from itself.
-CREATE FUNCTION check_index(definition text, distance text) RETURNS void
+CREATE FUNCTION check_index(definition text, expression text) RETURNS void
 LANGUAGE plpgsql AS $$
 DECLARE
-  query text := format('SELECT id FROM wide ORDER BY %s LIMIT 1', distance);
+  target text;
+  query text;
   line text;
   used boolean := false;
   found_id int;
 BEGIN
+  EXECUTE format('SELECT %s FROM wide WHERE id = 42', expression) INTO target;
+  query := format('SELECT id FROM wide ORDER BY %s <-> %L LIMIT 1', expression, target);
   EXECUTE 'CREATE INDEX smoke_idx ON wide USING ' || definition;
   FOR line IN EXECUTE 'EXPLAIN ' || query LOOP
     used := used OR line LIKE '%smoke_idx%';
@@ -124,12 +127,9 @@ BEGIN
 END $$;
 
 SET enable_seqscan = off;
-SELECT check_index('hnsw (v vector_l2_ops)',
-  format('v <-> %L::vector(128)', (SELECT v FROM wide WHERE id = 42)));
-SELECT check_index('ivfflat (v vector_l2_ops) WITH (lists = 10)',
-  format('v <-> %L::vector(128)', (SELECT v FROM wide WHERE id = 42)));
-SELECT check_index('hnsw ((v::halfvec(128)) halfvec_l2_ops)',
-  format('v::halfvec(128) <-> %L::halfvec(128)', (SELECT v::halfvec(128) FROM wide WHERE id = 42)));
+SELECT check_index('hnsw (v vector_l2_ops)', 'v');
+SELECT check_index('ivfflat (v vector_l2_ops) WITH (lists = 10)', 'v');
+SELECT check_index('hnsw ((v::halfvec(128)) halfvec_l2_ops)', '(v::halfvec(128))');
 RESET enable_seqscan;
 
 -- pgvector 1.0.0 on Alpine ended the session here (pgvector issue 1106).
