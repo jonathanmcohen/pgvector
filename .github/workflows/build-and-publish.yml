@@ -271,7 +271,7 @@ jobs:
             echo "patch=${PATCH}"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
 
       # Sign the multi-arch index only (NOT --recursive): verifying the index
       # signature is sufficient and avoids a separate .sig per arch child, which
@@ -283,7 +283,7 @@ jobs:
         run: cosign sign "$REF"
 
       - name: Generate SBOM
-        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ steps.index.outputs.ref }}
           format: spdx-json
