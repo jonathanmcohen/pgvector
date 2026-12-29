@@ -1,15 +1,16 @@
 name: check-upstream
 
-# Daily upstream watcher (Plan C). Resolves the latest pgvector tag + current
-# postgres:<major>-alpine digests; on drift it bumps manifest.json, re-renders
-# the variant Dockerfiles, validates the new images (build + smoke, amd64),
-# opens an auditable PR, squash-merges it, and dispatches build-and-publish to
-# do the full multi-arch publish. A failure opens an Issue tagging the maintainer.
+# Runs every day.
+#   1. New Postgres base image, or new pgvector in the same major version:
+#      open a pull request, test it on amd64 and arm64, merge it, publish.
+#   2. New MAJOR pgvector version: open a separate pull request, test it, and
+#      leave the merge to the maintainer.
+#   3. Nothing merged: publish again if the last publish failed, or is a week
+#      old, so that failures are retried and Alpine security fixes go out.
 #
-# Design note: GITHUB_TOKEN-created PRs/merges do NOT trigger other workflows
-# (GitHub's recursion guard), so we validate inline and dispatch the publish
-# explicitly via `gh workflow run` rather than relying on push/PR events. This
-# keeps everything on GITHUB_TOKEN - no PAT required.
+# Pull requests and merges made with GITHUB_TOKEN do not start other workflows
+# (GitHub's recursion guard). So the tests are called from here, and the
+# publish is started with `gh workflow run`. No PAT is needed.
 
 on:
   schedule:
@@ -17,105 +18,189 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  actions: write          # dispatch build-and-publish
+  contents: read
+
+concurrency:
+  group: check-upstream
 
 env:
-  IMAGE_LOCAL: pgvector-upstream-check
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
-  check:
+  detect:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      number: ${{ steps.pr.outputs.pull-request-number }}
+      sha: ${{ steps.pr.outputs.pull-request-head-sha }}
     steps:
       - uses: actions/checkout@v7.0.1
-
+        with:
+          ref: main
       - name: Detect upstream drift
         id: drift
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set +e
-          out="$(./scripts/check-upstream.sh)"
-          code=$?
-          set -e
+          code=0
+          out="$(./scripts/check-upstream.sh)" || code=$?
           echo "$out"
-          {
-            echo "summary<<__EOF__"
-            echo "$out"
-            echo "__EOF__"
-          } >> "$GITHUB_OUTPUT"
           case "$code" in
-            0)  echo "drift=false" >> "$GITHUB_OUTPUT"; echo "no drift" ;;
-            10) echo "drift=true"  >> "$GITHUB_OUTPUT"; echo "drift detected" ;;
-            *)  echo "check-upstream.sh errored ($code)" >&2; exit "$code" ;;
+            0)  echo "drift=false" >> "$GITHUB_OUTPUT" ;;
+            10) { echo "drift=true"; echo "summary<<__EOF__"; echo "$out"; echo "__EOF__"; } >> "$GITHUB_OUTPUT" ;;
+            *)  exit "$code" ;;
           esac
-
-      # Gate: build + smoke every major (amd64) BEFORE proposing a merge, so a
-      # broken bump never lands on main. Multi-arch publish happens post-merge.
-      - name: Validate bumped images (build + smoke, amd64)
-        if: steps.drift.outputs.drift == 'true'
-        run: |
-          set -euo pipefail
-          chmod +x scripts/smoke-test.sh
-          PGVECTOR="$(jq -r '.pgvector' manifest.json)"
-          for m in $(jq -r '.pg_majors[]' manifest.json); do
-            echo "::group::PG ${m} - build + smoke (pgvector ${PGVECTOR})"
-            docker build -f "variants/${m}/Dockerfile" \
-              --build-arg PGVECTOR_VERSION="${PGVECTOR}" \
-              -t "${IMAGE_LOCAL}:${m}" .
-            ./scripts/smoke-test.sh "${IMAGE_LOCAL}:${m}"
-            echo "::endgroup::"
-          done
-
       - name: Open bump PR
         if: steps.drift.outputs.drift == 'true'
-        id: cpr
+        id: pr
         uses: peter-evans/create-pull-request@v8.1.4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
           branch: bot/upstream-bump
-          delete-branch: true
-          add-paths: |
-            manifest.json
-            variants/**
           commit-message: "chore: bump postgres/pgvector"
-          committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
-          author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
           title: "chore: bump postgres/pgvector"
           body: |
             Automated upstream bump.
 
             ${{ steps.drift.outputs.summary }}
 
-            All majors built + smoke-tested (amd64) before this PR was opened.
-            Merging dispatches the multi-arch `build-and-publish` workflow.
+            This is merged and published when every image passes its tests in
+            [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
+            If a test fails it stays open, and is tried again the next day.
+          token: ${{ secrets.GITHUB_TOKEN }}
+          delete-branch: true
+          add-paths: |
+            manifest.json
+            variants/**
+          committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
           labels: |
             automated
             upstream-bump
 
-      - name: Squash-merge and publish
-        if: steps.drift.outputs.drift == 'true' && steps.cpr.outputs.pull-request-number
+  test:
+    needs: detect
+    if: needs.detect.outputs.number != ''
+    uses: ./.github/workflows/test-images.yml
+    with:
+      ref: ${{ needs.detect.outputs.sha }}
+
+  merge:
+    needs: [detect, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Only the commit that was tested.
+      - run: gh pr merge "$PR" --squash --match-head-commit "$SHA"
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ steps.cpr.outputs.pull-request-number }}
+          PR: ${{ needs.detect.outputs.number }}
+          SHA: ${{ needs.detect.outputs.sha }}
+
+  publish:
+    needs: [detect, test, merge]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Publish if something was merged, or the last publish failed or is a week old
+        env:
+          MERGED: ${{ needs.merge.result == 'success' }}
         run: |
           set -euo pipefail
-          # Prefer native auto-merge (if branch protection/auto-merge is enabled);
-          # fall back to a direct squash merge (images already validated above).
-          gh pr merge "$PR" --squash --auto || gh pr merge "$PR" --squash
-          # GITHUB_TOKEN merges don't trigger push workflows - dispatch explicitly.
+          last="$(gh run list --workflow build-and-publish.yml --branch main --limit 1 \
+            --json status,conclusion,createdAt --jq '.[0] // {} | [.status, .conclusion, .createdAt] | join(" ")')"
+          read -r status conclusion created <<<"$last" || true
+          echo "last publish: ${last}"
+          if [ "$MERGED" = "true" ]; then
+            why="a bump was merged"
+          elif [ "${status:-completed}" != "completed" ]; then
+            echo "a publish is still running"; exit 0
+          elif [ "${conclusion:-none}" != "success" ]; then
+            why="the last publish did not succeed"
+          elif [ "$(date -d "$created" +%s)" -lt "$(date -d '7 days ago' +%s)" ]; then
+            why="the last publish is more than a week old"
+          else
+            echo "nothing to do"; exit 0
+          fi
+          echo "publishing: ${why}" | tee -a "$GITHUB_STEP_SUMMARY"
           gh workflow run build-and-publish.yml --ref main
 
-      - name: Open issue on failure
-        if: failure()
+  detect-major:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      operation: ${{ steps.pr.outputs.pull-request-operation }}
+      sha: ${{ steps.pr.outputs.pull-request-head-sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+      - name: Look for a new major pgvector version
+        id: drift
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ALLOW_MAJOR: '1'
         run: |
-          gh issue create \
-            --title "Upstream bump failed - run ${{ github.run_id }}" \
-            --label automated \
-            --body "The \`check-upstream\` workflow failed (drift detection, image validation, or merge). Logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          code=0
+          out="$(./scripts/check-upstream.sh)" || code=$?
+          echo "$out"
+          case "$code" in
+            0)  echo "drift=false" >> "$GITHUB_OUTPUT" ;;
+            10) { echo "drift=true"; echo "summary<<__EOF__"; echo "$out"; echo "__EOF__"; } >> "$GITHUB_OUTPUT" ;;
+            *)  exit "$code" ;;
+          esac
+      - name: Open major version PR
+        if: steps.drift.outputs.drift == 'true'
+        id: pr
+        uses: peter-evans/create-pull-request@v8.1.4
+        with:
+          branch: bot/pgvector-major
+          commit-message: "feat: move to a new major pgvector version"
+          title: "feat: move to a new major pgvector version"
+          body: |
+            ${{ steps.drift.outputs.summary }}
 
-          cc @jonathanmcohen" || true
+            **This is not merged automatically.** A major version can change
+            defaults for everyone on a moving tag. Read the
+            [upgrade notes](https://github.com/pgvector/pgvector#upgrade-notes) first.
+            Merging it publishes the images.
+
+            The tests ran in a [check-upstream run](${{ github.server_url }}/${{ github.repository }}/actions/workflows/check-upstream.yml).
+          token: ${{ secrets.GITHUB_TOKEN }}
+          delete-branch: true
+          add-paths: |
+            manifest.json
+            variants/**
+          committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          labels: |
+            automated
+            upstream-bump
+
+  test-major:
+    needs: detect-major
+    if: contains(fromJSON('["created", "updated"]'), needs.detect-major.outputs.operation)
+    uses: ./.github/workflows/test-images.yml
+    with:
+      ref: ${{ needs.detect-major.outputs.sha }}
+
+  report:
+    needs: [detect, test, merge, publish, detect-major, test-major]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: ./scripts/report-run.sh "$STATUS" "check-upstream failed"
+        env:
+          STATUS: ${{ contains(needs.*.result, 'failure') && 'fail' || 'ok' }}

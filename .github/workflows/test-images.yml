@@ -1,0 +1,87 @@
+name: test-images
+
+# Build and test every Postgres major on amd64 and arm64. Publishes nothing.
+# Used by pull requests, and by check-upstream before it merges a bump.
+
+on:
+  pull_request:
+    paths:
+      - 'Dockerfile.template'
+      - 'manifest.json'
+      - 'variants/**'
+      - 'scripts/**'
+      - '.github/workflows/build-and-publish.yml'
+      - '.github/workflows/check-upstream.yml'
+      - '.github/workflows/test-images.yml'
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-images-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      majors: ${{ steps.facts.outputs.majors }}
+      pgvector: ${{ steps.facts.outputs.pgvector }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Check the scripts
+        run: shellcheck --severity=warning scripts/*.sh
+      - name: Check that variants/ matches the template and manifest
+        run: |
+          ./scripts/render-dockerfiles.sh
+          git diff --exit-code
+      - id: facts
+        run: |
+          {
+            echo "majors=$(jq -c '.pg_majors' manifest.json)"
+            echo "pgvector=$(jq -r '.pgvector' manifest.json)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: prepare
+    name: PG ${{ matrix.major }} ${{ matrix.arch.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ${{ fromJSON(needs.prepare.outputs.majors) }}
+        arch:
+          - { runner: ubuntu-latest, name: amd64 }
+          - { runner: ubuntu-24.04-arm, name: arm64 }
+    runs-on: ${{ matrix.arch.runner }}
+    env:
+      TEST_IMAGE: pgvector-test:${{ matrix.major }}
+      MAJOR: ${{ matrix.major }}
+      PGVECTOR: ${{ needs.prepare.outputs.pgvector }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Build
+        run: docker build -f "variants/${MAJOR}/Dockerfile" --build-arg PGVECTOR_VERSION="$PGVECTOR" -t "$TEST_IMAGE" .
+      - name: Smoke test
+        run: ./scripts/smoke-test.sh "$TEST_IMAGE" "$PGVECTOR" "ghcr.io/${GITHUB_REPOSITORY}:${MAJOR}"
+      # The same gate as build-and-publish.
+      - name: Trivy gate (fail on fixable OS HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.TEST_IMAGE }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          vuln-type: os
+          exit-code: '1'
+          format: table

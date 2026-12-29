@@ -40,14 +40,14 @@ Change the password first. For real data, use a [pinned tag](./tags.md).
 
 | Postgres | Mount the volume at |
 |---|---|
-| 18 | `/var/lib/postgresql` |
+| 18, 19 | `/var/lib/postgresql` |
 | 15, 16, 17 | `/var/lib/postgresql/data` |
 
-Postgres 18 moved its data folder. It will not start if you mount a volume at the old place.
+Postgres 18 moved the data folder. Versions 18 and 19 will not start if you mount a volume at the old place.
 
 ## More examples
 
 The repository has two files you can copy:
 
 - [One database](https://github.com/jonathanmcohen/pgvector/blob/main/examples/docker-compose.yml)
-- [Every Postgres version side by side](https://github.com/jonathanmcohen/pgvector/blob/main/examples/docker-compose.all-majors.yml), on ports 5415 to 5418
+- [Every Postgres version side by side](https://github.com/jonathanmcohen/pgvector/blob/main/examples/docker-compose.all-majors.yml), on ports 5415 to 5419

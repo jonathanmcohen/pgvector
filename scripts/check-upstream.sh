@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # check-upstream.sh
-# Query upstream for the current postgres:<major>-alpine digests and the latest
-# pgvector release tag, compare against manifest.json, and (if anything drifted)
-# rewrite manifest.json + re-render the variant Dockerfiles.
+# Compare manifest.json with upstream: the current postgres:<major>-alpine
+# digests and the latest pgvector release tag. If anything changed, rewrite
+# manifest.json and re-render the variant Dockerfiles.
+#
+# A new MAJOR pgvector version can change defaults, so it is never part of a
+# normal run. Run with ALLOW_MAJOR=1 to bump only that; the workflow opens a
+# separate pull request for it, which the maintainer merges.
 #
 # Exit codes:
 #   0  no drift  (manifest unchanged)
@@ -10,19 +14,18 @@
 #   1  error
 #
 # Stdout: a human-readable summary of what changed (used as PR body).
-# Requires: jq, curl, git (git only used by the caller, not here).
+# Requires: jq, curl.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${REPO_ROOT}/manifest.json"
+ALLOW_MAJOR="${ALLOW_MAJOR:-0}"
 
 command -v jq   >/dev/null || { echo "error: jq is required" >&2; exit 1; }
 command -v curl >/dev/null || { echo "error: curl is required" >&2; exit 1; }
 
-MAJORS="$(jq -r '.pg_majors[]' "$MANIFEST")"
-
-# --- pgvector: latest stable tag (the project publishes lightweight tags, not
-#     GitHub Release objects, so /releases/latest 404s — use the tags API). ---
+# --- pgvector: the project publishes lightweight tags, not GitHub Release
+#     objects, so /releases/latest 404s. Use the tags API. ---
 gh_curl() {
   # Use GITHUB_TOKEN when present (CI) to avoid the low anonymous rate limit.
   if [ -n "${GITHUB_TOKEN:-}" ]; then
@@ -32,14 +35,13 @@ gh_curl() {
   fi
 }
 
-latest_pgvector() {
-  # Highest semver among v*.*.* tags, leading 'v' stripped.
+# Every stable pgvector version, oldest first.
+pgvector_versions() {
   gh_curl "https://api.github.com/repos/pgvector/pgvector/tags?per_page=100" \
     | jq -r '.[].name' \
     | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
     | sed 's/^v//' \
-    | sort -t. -k1,1n -k2,2n -k3,3n \
-    | tail -1
+    | sort -t. -k1,1n -k2,2n -k3,3n
 }
 
 # --- postgres alpine: current multi-arch index digest per major. ---
@@ -58,81 +60,68 @@ alpine_digest() {
     | awk 'tolower($1) == "docker-content-digest:" { print $2 }'
 }
 
-# --- alpine release the bare <major>-alpine tag currently ships (informational
-#     only; the digest above is the real lock). Resolved as the highest
-#     <major>-alpineX.Y tag, which is what the bare -alpine tag points at. ---
+# --- the Alpine release the <major>-alpine tag ships. Informational only: the
+#     digest above is the real lock, so a failure here must not stop the run. ---
 alpine_version() {
   local major="$1"
   curl -fsSL "https://hub.docker.com/v2/repositories/library/postgres/tags?page_size=100&name=${major}-alpine3" \
     | jq -r '.results[].name' \
-    | grep -oE "alpine3\.[0-9]+$" \
-    | sed 's/^alpine//' \
+    | grep -oE "^${major}-alpine3\.[0-9]+$" \
+    | sed 's/^.*-alpine//' \
     | sort -t. -k1,1n -k2,2n \
     | tail -1
 }
 
 cur_pgvector="$(jq -r '.pgvector' "$MANIFEST")"
-new_pgvector="$(latest_pgvector)"
-[ -n "$new_pgvector" ] || { echo "error: could not resolve latest pgvector tag" >&2; exit 1; }
+cur_major="${cur_pgvector%%.*}"
+versions="$(pgvector_versions)"
+[ -n "$versions" ] || { echo "error: could not resolve the pgvector tags" >&2; exit 1; }
+newest="$(tail -1 <<<"$versions")"
 
+new_manifest="$(cat "$MANIFEST")"
 changed=0
 summary=""
 
-if [ "$new_pgvector" != "$cur_pgvector" ]; then
-  changed=1
-  summary+="- pgvector: \`${cur_pgvector}\` -> \`${new_pgvector}\`"$'\n'
+if [ "$ALLOW_MAJOR" = "1" ]; then
+  if [ "${newest%%.*}" -gt "$cur_major" ]; then
+    changed=1
+    new_manifest="$(jq --arg v "$newest" '.pgvector = $v' <<<"$new_manifest")"
+    summary+="- pgvector: \`${cur_pgvector}\` -> \`${newest}\` (major version)"$'\n'
+  fi
+else
+  same_major="$(grep -E "^${cur_major}\." <<<"$versions" | tail -1)"
+  if [ "$same_major" != "$cur_pgvector" ]; then
+    changed=1
+    new_manifest="$(jq --arg v "$same_major" '.pgvector = $v' <<<"$new_manifest")"
+    summary+="- pgvector: \`${cur_pgvector}\` -> \`${same_major}\`"$'\n'
+  fi
+
+  for major in $(jq -r '.pg_majors[]' "$MANIFEST"); do
+    cur="$(jq -r --arg m "$major" '.alpine_digests[$m] // ""' "$MANIFEST")"
+    new="$(alpine_digest "$major")"
+    [ -n "$new" ] || { echo "error: could not resolve digest for postgres:${major}-alpine" >&2; exit 1; }
+    [ "$new" != "$cur" ] || continue
+
+    changed=1
+    cur_av="$(jq -r --arg m "$major" '.alpine_versions[$m] // "?"' "$MANIFEST")"
+    new_av="$(alpine_version "$major" || true)"
+    new_av="${new_av:-$cur_av}"
+    new_manifest="$(jq --arg m "$major" --arg d "$new" --arg a "$new_av" \
+      '.alpine_digests[$m] = $d | .alpine_versions[$m] = $a' <<<"$new_manifest")"
+    alpine="alpine ${new_av}"
+    [ "$new_av" = "$cur_av" ] || alpine="alpine ${cur_av} -> ${new_av}"
+    summary+="- postgres:${major}-alpine: digest \`${cur:0:19}...\` -> \`${new:0:19}...\` (${alpine})"$'\n'
+  done
+
+  new_manifest="$(jq --arg now "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.last_checked_utc = $now' <<<"$new_manifest")"
 fi
 
-# Build the new digest + alpine-version maps and detect per-major drift.
-digest_args=()
-alpine_args=()
-for major in $MAJORS; do
-  cur="$(jq -r --arg m "$major" '.alpine_digests[$m]' "$MANIFEST")"
-  new="$(alpine_digest "$major")"
-  [ -n "$new" ] || { echo "error: could not resolve digest for postgres:${major}-alpine" >&2; exit 1; }
-
-  cur_av="$(jq -r --arg m "$major" '.alpine_versions[$m] // ""' "$MANIFEST")"
-  new_av="$(alpine_version "$major")"
-  [ -n "$new_av" ] || { echo "error: could not resolve alpine version for postgres:${major}-alpine" >&2; exit 1; }
-
-  if [ "$new" != "$cur" ]; then
-    changed=1
-    if [ "$new_av" != "$cur_av" ]; then
-      summary+="- postgres:${major}-alpine: digest \`${cur:0:19}...\` -> \`${new:0:19}...\` (alpine ${cur_av:-?} -> ${new_av})"$'\n'
-    else
-      summary+="- postgres:${major}-alpine: digest \`${cur:0:19}...\` -> \`${new:0:19}...\` (alpine ${new_av})"$'\n'
-    fi
-  fi
-  digest_args+=(--arg "d${major}" "$new")
-  alpine_args+=(--arg "a${major}" "$new_av")
-done
-
 if [ "$changed" -eq 0 ]; then
-  echo "no upstream drift — manifest.json is current"
+  echo "no upstream drift: manifest.json is current"
   exit 0
 fi
 
-# Rewrite manifest.json atomically.
-now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-tmp="$(mktemp)"
-jq \
-  --arg pgvector "$new_pgvector" \
-  --arg now "$now" \
-  "${digest_args[@]}" \
-  "${alpine_args[@]}" \
-  '
-  .pgvector = $pgvector
-  | .last_checked_utc = $now
-  | .alpine_digests."15" = $d15
-  | .alpine_digests."16" = $d16
-  | .alpine_digests."17" = $d17
-  | .alpine_digests."18" = $d18
-  | .alpine_versions."15" = $a15
-  | .alpine_versions."16" = $a16
-  | .alpine_versions."17" = $a17
-  | .alpine_versions."18" = $a18
-  ' "$MANIFEST" > "$tmp"
-mv "$tmp" "$MANIFEST"
+printf '%s\n' "$new_manifest" > "$MANIFEST"
 
 # Re-render the variant Dockerfiles from the updated manifest.
 "${REPO_ROOT}/scripts/render-dockerfiles.sh" >/dev/null

@@ -19,9 +19,9 @@ The data was made by a different major version of Postgres. This happens when th
 
 Go back to the old version and your data will open again. Then follow [the steps for a new major version](./upgrading.md#a-new-major-postgres-version).
 
-## Postgres 18 does not start with an existing volume
+## Postgres 18 or 19 does not start with a volume
 
-Postgres 18 keeps its data in a different place. Mount the volume at `/var/lib/postgresql`, not `/var/lib/postgresql/data`.
+These versions keep their data in a different place. Mount the volume at `/var/lib/postgresql`, not `/var/lib/postgresql/data`.
 
 ## pgvector still shows the old version
 
@@ -29,7 +29,7 @@ Pulling a new image does not update existing databases. Run `ALTER EXTENSION vec
 
 ## The newest pgvector is not here yet
 
-New versions are published only after every image builds and passes its tests. The [latest release](https://github.com/jonathanmcohen/pgvector/releases/latest) shows what is available now, and the [publish runs](https://github.com/jonathanmcohen/pgvector/actions/workflows/build-and-publish.yml) show whether one is failing.
+A new version is published only after its images pass their tests. A new major version of pgvector, such as 2.0, also waits for the maintainer to approve it. The [latest release](https://github.com/jonathanmcohen/pgvector/releases/latest) shows what is available now, and the [publish runs](https://github.com/jonathanmcohen/pgvector/actions/workflows/build-and-publish.yml) show whether one is failing.
 
 ## Something else
 

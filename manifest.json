@@ -3,21 +3,24 @@
     15,
     16,
     17,
-    18
+    18,
+    19
   ],
   "pgvector": "1.0.0",
   "alpine_digests": {
     "15": "sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1",
     "16": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
     "17": "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325",
-    "18": "sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5"
+    "18": "sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5",
+    "19": "sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8"
   },
   "alpine_versions": {
     "15": "3.25",
     "16": "3.25",
     "17": "3.25",
-    "18": "3.25"
+    "18": "3.25",
+    "19": "3.25"
   },
-  "last_checked_utc": "2026-12-18T11:46:06Z",
+  "last_checked_utc": "2026-12-29T16:46:47Z",
   "latest_alias_target": 18
 }

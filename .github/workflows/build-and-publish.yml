@@ -6,7 +6,9 @@ name: build-and-publish
 #     -> load image locally -> smoke-test -> push BY DIGEST (no tag yet)
 #   merge: assemble the multi-arch manifest list and apply the real tags,
 #          then cosign-sign + SBOM-attest the final image.
-# Nothing receives a pullable tag unless BOTH arches pass smoke. No smoke = no push.
+# A Postgres major gets its tags only when BOTH its arches pass. One failing major
+# does not hold back the others, but the run still ends red, and check-upstream
+# starts it again the next day.
 
 on:
   push:
@@ -26,6 +28,8 @@ on:
       - '.github/dependabot.yml'
       - 'website/**'
       - '.github/workflows/docs.yml'
+      - '.github/workflows/check-upstream.yml'
+      - '.github/workflows/test-images.yml'
   workflow_dispatch:
 
 permissions:
@@ -34,44 +38,34 @@ permissions:
   id-token: write       # cosign keyless (Sigstore OIDC)
   attestations: write
 
+# One publish at a time: two would race for the same tags.
+concurrency:
+  group: build-and-publish
+
 env:
   IMAGE: ghcr.io/${{ github.repository }}   # ghcr.io/jonathanmcohen/pgvector (lowercase)
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Resolve the version facts once: pgvector version + which major owns :latest
-  # (from manifest.json), and the current PG patch per major (from Docker Hub).
+  # Read the versions from manifest.json once. Only main may publish.
   # ---------------------------------------------------------------------------
   prepare:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       majors: ${{ steps.facts.outputs.majors }}
       pgvector: ${{ steps.facts.outputs.pgvector }}
       latest_target: ${{ steps.facts.outputs.latest_target }}
-      patches: ${{ steps.facts.outputs.patches }}
     steps:
       - uses: actions/checkout@v7.0.1
       - id: facts
         run: |
           set -euo pipefail
-          majors="$(jq -c '.pg_majors' manifest.json)"
-          pgvector="$(jq -r '.pgvector' manifest.json)"
-          latest_target="$(jq -r '.latest_alias_target' manifest.json)"
-          # Resolve the newest patch the bare <major> tag points at.
-          patches='{}'
-          for m in $(jq -r '.pg_majors[]' manifest.json); do
-            p="$(curl -fsSL "https://hub.docker.com/v2/repositories/library/postgres/tags?page_size=100&name=${m}." \
-              | jq -r '.results[].name' | grep -E "^${m}\.[0-9]+$" | sort -t. -k2,2n | tail -1)"
-            [ -n "$p" ] || { echo "could not resolve patch for PG ${m}" >&2; exit 1; }
-            patches="$(jq -c --arg m "$m" --arg p "$p" '.[$m]=$p' <<<"$patches")"
-          done
           {
-            echo "majors=${majors}"
-            echo "pgvector=${pgvector}"
-            echo "latest_target=${latest_target}"
-            echo "patches=${patches}"
-          } >> "$GITHUB_OUTPUT"
-          echo "pgvector=${pgvector} latest=${latest_target} patches=${patches}"
+            echo "majors=$(jq -c '.pg_majors' manifest.json)"
+            echo "pgvector=$(jq -r '.pgvector' manifest.json)"
+            echo "latest_target=$(jq -r '.latest_alias_target' manifest.json)"
+          } | tee -a "$GITHUB_OUTPUT"
 
   # ---------------------------------------------------------------------------
   # Build + smoke each (major x arch) on a NATIVE runner (no qemu), then push the
@@ -87,6 +81,10 @@ jobs:
           - { runner: ubuntu-latest,     platform: linux/amd64, suffix: amd64 }
           - { runner: ubuntu-24.04-arm,  platform: linux/arm64, suffix: arm64 }
     runs-on: ${{ matrix.arch.runner }}
+    env:
+      TEST_IMAGE: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
+      MAJOR: ${{ matrix.major }}
+      PGVECTOR: ${{ needs.prepare.outputs.pgvector }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -99,6 +97,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       # 1) Build for THIS arch and load into the local docker so we can run it.
+      #    No saved cache (cache-from): a cached build would skip `apk upgrade`
+      #    and publish without the current Alpine security fixes.
       - name: Build (load, single-arch)
         uses: docker/build-push-action@v7.4.0
         with:
@@ -108,15 +108,21 @@ jobs:
           build-args: |
             PGVECTOR_VERSION=${{ needs.prepare.outputs.pgvector }}
           load: true
-          tags: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
-          cache-from: type=gha,scope=${{ matrix.major }}-${{ matrix.arch.suffix }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.major }}-${{ matrix.arch.suffix }}
+          tags: ${{ env.TEST_IMAGE }}
+
+      # The patch tag must name the Postgres that is really in the image.
+      - name: Read the Postgres version from the image
+        id: postgres
+        run: |
+          set -euo pipefail
+          version="$(docker image inspect "$TEST_IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | sed -n 's/^PG_VERSION=//p')"
+          [[ "$version" =~ ^${MAJOR}\.[0-9]+$ ]] || { echo "unexpected PG_VERSION '${version}' for PG ${MAJOR}" >&2; exit 1; }
+          echo "version=${version}" | tee -a "$GITHUB_OUTPUT"
 
       # 2) Smoke-test the just-built image. Failure aborts -> no push, no tag.
       - name: Smoke test
-        run: |
-          chmod +x scripts/smoke-test.sh
-          ./scripts/smoke-test.sh pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
+        run: ./scripts/smoke-test.sh "$TEST_IMAGE" "$PGVECTOR" "${IMAGE}:${MAJOR}"
 
       # 2b) Trivy CVE gate (E2): fail on fixable HIGH/CRITICAL in the OS (apk)
       #     packages - the surface we control (a new base digest fixes them, and
@@ -143,7 +149,8 @@ jobs:
           exit-code: '0'
           format: table
 
-      # 3) Re-export the same build, this time pushed BY DIGEST (cache hit).
+      # 3) Push the same build BY DIGEST. This reuses the layers that step 1
+      #    left in this job's builder; the next step proves that it did.
       - name: Push by digest
         id: push
         uses: docker/build-push-action@v7.4.0
@@ -154,13 +161,23 @@ jobs:
           build-args: |
             PGVECTOR_VERSION=${{ needs.prepare.outputs.pgvector }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.major }}-${{ matrix.arch.suffix }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.major }}-${{ matrix.arch.suffix }}
 
+      - name: Check that the pushed image is the tested one
+        env:
+          PUSHED: ${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker pull -q "$PUSHED"
+          tested="$(docker image inspect "$TEST_IMAGE" --format '{{json .RootFS.Layers}}')"
+          pushed="$(docker image inspect "$PUSHED" --format '{{json .RootFS.Layers}}')"
+          [ "$tested" = "$pushed" ] || { echo "the pushed image is not the tested one" >&2; exit 1; }
+
+      # One line: <digest> <Postgres version>
       - name: Record digest
         run: |
           mkdir -p digests
-          echo "${{ steps.push.outputs.digest }}" > "digests/${{ matrix.major }}-${{ matrix.arch.suffix }}"
+          echo "${{ steps.push.outputs.digest }} ${{ steps.postgres.outputs.version }}" \
+            > "digests/${{ matrix.major }}-${{ matrix.arch.suffix }}"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -171,9 +188,11 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # Assemble the multi-arch manifest list per major, apply all tags, sign + SBOM.
+  # Runs even when some builds failed: each major checks its own two digests.
   # ---------------------------------------------------------------------------
   merge:
     needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -198,16 +217,24 @@ jobs:
 
       - name: Create manifest list with tags
         id: manifest
-        env:
-          PATCHES: ${{ needs.prepare.outputs.patches }}
         run: |
           set -euo pipefail
           PGVECTOR='${{ needs.prepare.outputs.pgvector }}'
           LATEST_TARGET='${{ needs.prepare.outputs.latest_target }}'
           MAJOR='${{ matrix.major }}'
-          # Resolve via jq (GH expression numeric-index into a string-keyed map is unreliable).
-          PATCH="$(jq -r --arg m "$MAJOR" '.[$m]' <<<"$PATCHES")"
-          [ -n "$PATCH" ] && [ "$PATCH" != "null" ] || { echo "no patch for PG $MAJOR" >&2; exit 1; }
+
+          # Both arches must have passed, with the same Postgres version.
+          refs=()
+          PATCH=""
+          for arch in amd64 arm64; do
+            f="digests/${MAJOR}-${arch}"
+            [ -s "$f" ] || { echo "PG ${MAJOR} is not published: its ${arch} build did not pass" >&2; exit 1; }
+            read -r digest version < "$f"
+            [ -z "$PATCH" ] || [ "$PATCH" = "$version" ] \
+              || { echo "PG ${MAJOR} is ${PATCH} on amd64 but ${version} on ${arch}" >&2; exit 1; }
+            PATCH="$version"
+            refs+=("${IMAGE}@${digest}")
+          done
 
           # Tag set (per spec): moving, pinned, fully-pinned, + latest alias.
           tags=(
@@ -218,14 +245,6 @@ jobs:
           if [ "${MAJOR}" = "${LATEST_TARGET}" ]; then
             tags+=("${IMAGE}:latest")
           fi
-
-          # Per-arch digest refs collected from the build job.
-          refs=()
-          for f in digests/*; do
-            d="$(cat "$f")"
-            refs+=("${IMAGE}@${d}")
-          done
-          [ "${#refs[@]}" -ge 2 ] || { echo "expected >=2 arch digests, got ${#refs[@]}" >&2; exit 1; }
 
           targs=()
           for t in "${tags[@]}"; do targs+=("-t" "$t"); done
@@ -282,15 +301,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
-  # Auto-release: once all majors are published, cut a dated git tag + GitHub
-  # Release recording this version. Runs only on main, only when the triggering
-  # commit changed manifest.json (i.e. an actual version bump - not doc pushes),
-  # and is idempotent (a same-day re-bump gets a .N suffix). This is what makes
-  # the pipeline self-tagging end to end: a bump merge publishes AND releases.
+  # Auto-release: once ALL majors are published, cut a dated git tag + GitHub
+  # Release. Only when manifest.json differs from the last release, so a weekly
+  # rebuild makes no release, and a bump whose first publish failed still gets
+  # one when a later run succeeds. A same-day repeat gets a .N suffix.
   # ---------------------------------------------------------------------------
   release:
-    needs: [prepare, merge]
-    if: github.ref == 'refs/heads/main'
+    needs: [prepare, build, merge]
     runs-on: ubuntu-latest
     permissions:
       contents: write       # push the tag + create the Release
@@ -306,13 +323,10 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Only release on an actual version change. A bump merge touches
-          # manifest.json; doc-only pushes and re-dispatches do not.
-          if git rev-parse -q --verify HEAD~1 >/dev/null 2>&1; then
-            if ! git diff --name-only HEAD~1 HEAD | grep -qx 'manifest.json'; then
-              echo "manifest.json unchanged in this commit - no release"
-              exit 0
-            fi
+          PREV="$(git tag --list '*-pgvector*' --sort=-creatordate | head -1 || true)"
+          if [ -n "$PREV" ] && git diff --quiet "$PREV" HEAD -- manifest.json; then
+            echo "manifest.json is the same as in ${PREV} - no release"
+            exit 0
           fi
 
           DATE="$(date -u +%Y.%m.%d)"
@@ -333,7 +347,6 @@ jobs:
 
           # Changelog since the previous release tag (if any), grouped by
           # conventional-commit type (release-drafter-style, E6).
-          PREV="$(git tag --list '*-pgvector*' --sort=-creatordate | grep -vx "$TAG" | head -1 || true)"
           RANGE=""
           [ -n "$PREV" ] && RANGE="${PREV}..HEAD"
           log_subjects() {
@@ -384,33 +397,20 @@ jobs:
           echo "### Released \`${TAG}\`" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
-  # Failure notification: this workflow mostly runs unattended (dispatched by
-  # the nightly check-upstream), so a red run must page a human. Without this,
-  # gate failures went unnoticed for days. Skips if an identical open issue
-  # already exists (a stuck upstream CVE fails nightly until fixed).
+  # Runs unattended, so tell a human. A failure opens an issue, or adds a comment
+  # to the open one; a run that publishes everything closes it.
   # ---------------------------------------------------------------------------
-  notify-failure:
+  report:
     needs: [prepare, build, merge, release]
-    if: failure()
+    if: ${{ !cancelled() && needs.prepare.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       issues: write
+      actions: read
     steps:
-      - name: Open issue (dedup by title)
-        env:
+      - uses: actions/checkout@v7.0.1
+      - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          title="build-and-publish failed on ${GITHUB_REF_NAME}"
-          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
-            --search "in:title \"$title\"" --json number --jq 'length')"
-          if [ "$existing" -gt 0 ]; then
-            echo "open failure issue already exists - not duplicating"
-            exit 0
-          fi
-          gh issue create --repo "$GITHUB_REPOSITORY" \
-            --title "$title" \
-            --label automated \
-            --body "A build-and-publish run failed (build, smoke, Trivy gate, merge, or release). Logs: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
-
-          cc @jonathanmcohen"
+          STATUS: ${{ contains(needs.*.result, 'failure') && 'fail' || 'ok' }}
+        run: ./scripts/report-run.sh "$STATUS" "build-and-publish failed on main"

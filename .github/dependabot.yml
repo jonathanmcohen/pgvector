@@ -3,7 +3,7 @@
 #
 # Every action is pinned to an exact release tag, so every update edits a file
 # under .github/workflows/, which build-and-publish.yml does not paths-ignore.
-# Merging one to main without a skip marker rebuilds and republishes all four
+# Merging one to main without a skip marker rebuilds and republishes all
 # PG majors (new digests, signatures and SBOMs) with no image content change.
 #
 # - groups: all action updates from one weekly run land in a single PR.

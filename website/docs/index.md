@@ -8,7 +8,7 @@ description: Run Postgres with pgvector already installed.
 
 These are Docker images of Postgres with the [pgvector](https://github.com/pgvector/pgvector) extension already installed. pgvector lets Postgres store vectors, such as AI embeddings, and find the closest ones.
 
-- Postgres 15, 16, 17 and 18
+- Postgres 15, 16, 17, 18 and 19
 - Intel and AMD (`amd64`) and Arm (`arm64`)
 - Built on the official Postgres Alpine images
 - Signed, with a list of the software inside
