@@ -38,3 +38,18 @@ updates:
     labels:
       - "dependencies"
       - "github-actions"
+
+  # The docs site. No [skip ci]: website/** does not publish images, and the
+  # marker would also stop the site from being updated.
+  - package-ecosystem: "npm"
+    directory: "/website"
+    schedule:
+      interval: "monthly"
+    groups:
+      docs:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "docs"
+    labels:
+      - "dependencies"
