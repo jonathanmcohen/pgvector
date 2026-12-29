@@ -10,7 +10,7 @@ New versions of Postgres, Alpine Linux and pgvector are picked up automatically.
 1. **Check.** Once a day, a job looks for a new pgvector version or a new official Postgres image.
 2. **Test.** It builds every image for `amd64` and `arm64` and tests each one.
 3. **Merge.** If all the tests pass, the version change is merged.
-4. **Publish.** The images are built and tested again, the tags move to them, and they are signed.
+4. **Publish.** The images are built and tested again, and signed. Then the tags move to them.
 5. **Release.** A [GitHub release](https://github.com/jonathanmcohen/pgvector/releases) records the new versions.
 
 ## What is tested

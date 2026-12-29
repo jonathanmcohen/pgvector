@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # render-dockerfiles.sh
 # Generate variants/<major>/Dockerfile for every Postgres major in manifest.json
-# by substituting the __TOKENS__ in Dockerfile.template.
+# by substituting the __TOKENS__ in Dockerfile.template, and put the current
+# pgvector version in the tags that the README and examples/ show.
 #
 # Usage: scripts/render-dockerfiles.sh
 # Requires: jq
@@ -16,6 +17,8 @@ command -v jq >/dev/null || { echo "error: jq is required" >&2; exit 1; }
 [ -f "$MANIFEST" ] || { echo "error: missing $MANIFEST" >&2; exit 1; }
 
 PGVECTOR="$(jq -r '.pgvector' "$MANIFEST")"
+COMMIT="$(jq -r '.pgvector_commit // ""' "$MANIFEST")"
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "error: pgvector_commit in manifest.json is not a commit" >&2; exit 1; }
 MAJORS="$(jq -r '.pg_majors[]' "$MANIFEST")"
 
 for major in $MAJORS; do
@@ -36,8 +39,16 @@ for major in $MAJORS; do
       -e "s|__PG_MAJOR__|${major}|g" \
       -e "s|__ALPINE_DIGEST__|${digest}|g" \
       -e "s|__PGVECTOR_VERSION__|${PGVECTOR}|g" \
+      -e "s|__PGVECTOR_COMMIT__|${COMMIT}|g" \
       "$TEMPLATE" \
       | awk '/^FROM /{f=1} f'
   } > "${out_dir}/Dockerfile"
   echo "rendered variants/${major}/Dockerfile  (pg ${major}, pgvector ${PGVECTOR}, ${digest})"
+done
+
+# :18-1.0.0 and the like. Tags with an exact Postgres version, such as
+# :18.7-1.0.0, are left alone: that Postgres may not exist with a new pgvector.
+for f in "${REPO_ROOT}/README.md" "${REPO_ROOT}"/examples/*.yml; do
+  text="$(sed -E "s/(:[0-9]+)-[0-9]+\.[0-9]+\.[0-9]+/\1-${PGVECTOR}/g" "$f")"
+  printf '%s\n' "$text" > "$f"
 done

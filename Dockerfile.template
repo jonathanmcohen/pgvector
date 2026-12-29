@@ -10,21 +10,26 @@
 #   __PG_MAJOR__         e.g. 18
 #   __ALPINE_DIGEST__    e.g. sha256:1b16...  (multi-arch index digest, pinned)
 #   __PGVECTOR_VERSION__ e.g. 0.8.3
+#   __PGVECTOR_COMMIT__  the commit of that version's tag
 # =============================================================================
 
 # Base pinned by digest (Plan E1): a Docker Hub mutation cannot swap the base
 # out from under us between the upstream check and the build.
 FROM postgres:__PG_MAJOR__-alpine@__ALPINE_DIGEST__
 
-# Overridable at build time: `--build-arg PGVECTOR_VERSION=x.y.z`. Defaults to
-# the value baked in by render-dockerfiles.sh from manifest.json.
+# To build another pgvector version, override both:
+#   --build-arg PGVECTOR_VERSION=x.y.z --build-arg PGVECTOR_COMMIT=<commit>
 ARG PGVECTOR_VERSION=__PGVECTOR_VERSION__
+ARG PGVECTOR_COMMIT=__PGVECTOR_COMMIT__
 
 LABEL org.opencontainers.image.source="https://github.com/jonathanmcohen/pgvector"
 LABEL org.opencontainers.image.title="postgres-__PG_MAJOR__-pgvector"
 LABEL org.opencontainers.image.description="Postgres __PG_MAJOR__ alpine with pgvector ${PGVECTOR_VERSION}"
 LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.base.name="docker.io/library/postgres:__PG_MAJOR__-alpine"
+LABEL org.opencontainers.image.base.digest="__ALPINE_DIGEST__"
 LABEL com.jonco.pgvector.version="${PGVECTOR_VERSION}"
+LABEL com.jonco.pgvector.commit="${PGVECTOR_COMMIT}"
 LABEL com.jonco.postgres.major="__PG_MAJOR__"
 
 # Build pgvector from source against this exact Postgres.
@@ -46,6 +51,9 @@ RUN set -eux; \
     git clone --depth 1 --branch "v${PGVECTOR_VERSION}" \
         https://github.com/pgvector/pgvector.git /tmp/pgvector; \
     cd /tmp/pgvector; \
+    # A tag can be moved. Build only the commit that was checked.
+    [ "$(git rev-parse HEAD)" = "${PGVECTOR_COMMIT}" ] \
+        || { echo "v${PGVECTOR_VERSION} is not commit ${PGVECTOR_COMMIT}" >&2; exit 1; }; \
     # pgvector 1.0.0 has two bugs on Alpine (musl). Both are fixed upstream but
     # not in a release yet. These edits are the upstream fixes, and change
     # nothing in a version that already has them:
