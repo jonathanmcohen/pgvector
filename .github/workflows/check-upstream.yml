@@ -136,7 +136,7 @@ jobs:
       contents: write
       pull-requests: write
     outputs:
-      operation: ${{ steps.pr.outputs.pull-request-operation }}
+      number: ${{ steps.pr.outputs.pull-request-number }}
       sha: ${{ steps.pr.outputs.pull-request-head-sha }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -186,7 +186,7 @@ jobs:
 
   test-major:
     needs: detect-major
-    if: contains(fromJSON('["created", "updated"]'), needs.detect-major.outputs.operation)
+    if: needs.detect-major.outputs.number != ''
     uses: ./.github/workflows/test-images.yml
     with:
       ref: ${{ needs.detect-major.outputs.sha }}
@@ -203,4 +203,4 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - run: ./scripts/report-run.sh "$STATUS" "check-upstream failed"
         env:
-          STATUS: ${{ contains(needs.*.result, 'failure') && 'fail' || 'ok' }}
+          STATUS: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'fail' || 'ok' }}

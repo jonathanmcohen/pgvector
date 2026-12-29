@@ -22,7 +22,7 @@ New versions of Postgres, Alpine Linux and pgvector are picked up automatically.
 
 ## Security fixes
 
-The images are rebuilt at least once a week with the current Alpine packages, even when there is no new version.
+The images are rebuilt about once a week with the current Alpine packages, even when there is no new version.
 
 ## Major pgvector versions
 

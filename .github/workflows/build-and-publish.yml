@@ -40,7 +40,7 @@ permissions:
 
 # One publish at a time: two would race for the same tags.
 concurrency:
-  group: build-and-publish
+  group: build-and-publish-${{ github.ref }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}   # ghcr.io/jonathanmcohen/pgvector (lowercase)
@@ -58,6 +58,14 @@ jobs:
       latest_target: ${{ steps.facts.outputs.latest_target }}
     steps:
       - uses: actions/checkout@v7.0.1
+      # A re-run uses the commit of the original run. If main has moved on, that
+      # would point the tags back at older images.
+      - name: Refuse to re-run an old publish
+        if: github.run_attempt > 1
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote origin refs/heads/main | cut -f1)"
+          [ "$head" = "$GITHUB_SHA" ] || { echo "main has moved on: start a new run instead" >&2; exit 1; }
       - id: facts
         run: |
           set -euo pipefail
@@ -81,6 +89,7 @@ jobs:
           - { runner: ubuntu-latest,     platform: linux/amd64, suffix: amd64 }
           - { runner: ubuntu-24.04-arm,  platform: linux/arm64, suffix: arm64 }
     runs-on: ${{ matrix.arch.runner }}
+    timeout-minutes: 30
     env:
       TEST_IMAGE: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
       MAJOR: ${{ matrix.major }}
@@ -412,5 +421,6 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STATUS: ${{ contains(needs.*.result, 'failure') && 'fail' || 'ok' }}
+          # The release job only succeeds when every major was published.
+          STATUS: ${{ needs.release.result == 'success' && 'ok' || 'fail' }}
         run: ./scripts/report-run.sh "$STATUS" "build-and-publish failed on main"

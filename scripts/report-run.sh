@@ -20,7 +20,7 @@ case "$STATUS" in
     ;;
   fail)
     jobs="$(gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs \
-      --jq '.jobs[] | select(.conclusion == "failure") | "- " + .name' || true)"
+      --jq '.jobs[] | select(.conclusion | IN("failure", "cancelled", "timed_out")) | "- " + .name' || true)"
     body="$(printf 'This run failed: %s\n\n%s' "$RUN_URL" "$jobs")"
     if [ -n "$issue" ]; then
       gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body "$body"

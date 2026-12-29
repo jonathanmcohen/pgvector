@@ -13,6 +13,7 @@ on:
       - '.github/workflows/build-and-publish.yml'
       - '.github/workflows/check-upstream.yml'
       - '.github/workflows/test-images.yml'
+  workflow_dispatch:
   workflow_call:
     inputs:
       ref:
@@ -62,6 +63,7 @@ jobs:
           - { runner: ubuntu-latest, name: amd64 }
           - { runner: ubuntu-24.04-arm, name: arm64 }
     runs-on: ${{ matrix.arch.runner }}
+    timeout-minutes: 30
     env:
       TEST_IMAGE: pgvector-test:${{ matrix.major }}
       MAJOR: ${{ matrix.major }}

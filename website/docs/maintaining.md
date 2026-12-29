@@ -63,7 +63,7 @@ For any other change that should not publish, such as a script fix, put `[skip c
 
 ## Update GitHub Actions
 
-Dependabot opens one pull request a week for actions, with `[skip ci]` in the title. Check that it is still there when you merge. The new versions are used in the next publish.
+Dependabot opens one pull request a week for actions, with `[skip ci]` in the title. Check that it is still there when you merge. The marker also skips the image tests, so run `test-images` by hand on that branch first. The new versions are used in the next publish.
 
 **Two actions are updated by hand:** `sigstore/cosign-installer` and `anchore/sbom-action`. They run after the tags have moved, so a broken version would leave images unsigned.
 

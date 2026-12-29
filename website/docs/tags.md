@@ -24,7 +24,7 @@ Avoid `:latest` for a database you want to keep. When it moves to a new Postgres
 
 ## Pinned tags still get rebuilt
 
-A pinned tag keeps its version numbers, but the image behind it can change. It is rebuilt at least once a week, and that is how security fixes reach it.
+A pinned tag keeps its version numbers, but the image behind it can change. It is rebuilt about once a week, and that is how security fixes reach it.
 
 This stops when a newer pgvector is published. From then on only the newer tags are rebuilt, so [plan to upgrade](./upgrading.md).
 
