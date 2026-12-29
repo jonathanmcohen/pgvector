@@ -1,0 +1,44 @@
+name: tmp-check
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:latest -color=false
+  index:
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:2
+        ports: ['5000:5000']
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: network=host
+      - run: |
+          set -euo pipefail
+          IMAGE=localhost:5000/t/pg
+          for a in amd64 arm64; do
+            printf 'FROM scratch\nLABEL a=%s\nCOPY f /f\n' "$a" > Dockerfile; echo "$a" > f
+            docker buildx build --platform "linux/$a" --provenance mode=max --label org.opencontainers.image.revision=x --metadata-file "$a.json" \
+              --output "type=image,name=$IMAGE,push-by-digest=true,name-canonical=true,push=true" .
+          done
+          refs=("$IMAGE@$(jq -r '."containerimage.digest"' amd64.json)" "$IMAGE@$(jq -r '."containerimage.digest"' arm64.json)")
+          index="$(docker buildx imagetools create --dry-run "${refs[@]}")"
+          digest="sha256:$(printf '%s' "$index" | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools create -t "${IMAGE}@${digest}" "${refs[@]}"
+          docker buildx imagetools inspect "${IMAGE}@${digest}"
+          echo "tags before: $(curl -s localhost:5000/v2/t/pg/tags/list)"
+          docker buildx imagetools create -t "$IMAGE:18" -t "$IMAGE:latest" "$IMAGE@$digest"
+          for t in 18 latest; do
+            got="$(docker buildx imagetools inspect "$IMAGE:$t" --format '{{.Manifest.Digest}}')"
+            echo "$t $got"; [ "$got" = "$digest" ]
+          done
+          echo "tags after: $(curl -s localhost:5000/v2/t/pg/tags/list)"
+          docker buildx version
