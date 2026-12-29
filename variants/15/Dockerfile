@@ -2,15 +2,19 @@
 # Edit Dockerfile.template + manifest.json, then re-run the script.
 FROM postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
 
-# Overridable at build time: `--build-arg PGVECTOR_VERSION=x.y.z`. Defaults to
-# the value baked in by render-dockerfiles.sh from manifest.json.
+# To build another pgvector version, override both:
+#   --build-arg PGVECTOR_VERSION=x.y.z --build-arg PGVECTOR_COMMIT=<commit>
 ARG PGVECTOR_VERSION=1.0.0
+ARG PGVECTOR_COMMIT=5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc
 
 LABEL org.opencontainers.image.source="https://github.com/jonathanmcohen/pgvector"
 LABEL org.opencontainers.image.title="postgres-15-pgvector"
 LABEL org.opencontainers.image.description="Postgres 15 alpine with pgvector ${PGVECTOR_VERSION}"
 LABEL org.opencontainers.image.licenses="MIT"
+LABEL org.opencontainers.image.base.name="docker.io/library/postgres:15-alpine"
+LABEL org.opencontainers.image.base.digest="sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1"
 LABEL com.jonco.pgvector.version="${PGVECTOR_VERSION}"
+LABEL com.jonco.pgvector.commit="${PGVECTOR_COMMIT}"
 LABEL com.jonco.postgres.major="15"
 
 # Build pgvector from source against this exact Postgres.
@@ -32,6 +36,9 @@ RUN set -eux; \
     git clone --depth 1 --branch "v${PGVECTOR_VERSION}" \
         https://github.com/pgvector/pgvector.git /tmp/pgvector; \
     cd /tmp/pgvector; \
+    # A tag can be moved. Build only the commit that was checked.
+    [ "$(git rev-parse HEAD)" = "${PGVECTOR_COMMIT}" ] \
+        || { echo "v${PGVECTOR_VERSION} is not commit ${PGVECTOR_COMMIT}" >&2; exit 1; }; \
     # pgvector 1.0.0 has two bugs on Alpine (musl). Both are fixed upstream but
     # not in a release yet. These edits are the upstream fixes, and change
     # nothing in a version that already has them:

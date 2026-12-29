@@ -7,6 +7,7 @@
     19
   ],
   "pgvector": "1.0.0",
+  "pgvector_commit": "5ffa949c3f286ec8fe3b37ec4c17dd24d2522afc",
   "alpine_digests": {
     "15": "sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1",
     "16": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",

@@ -10,7 +10,8 @@
 #
 # Exit codes:
 #   0  no drift  (manifest unchanged)
-#   10 drift     (manifest.json + variants/ updated; caller should open a PR)
+#   10 drift     (manifest.json and the files made from it updated; caller
+#                should open a PR)
 #   1  error
 #
 # Stdout: a human-readable summary of what changed (used as PR body).
@@ -42,6 +43,14 @@ pgvector_versions() {
     | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
     | sed 's/^v//' \
     | sort -t. -k1,1n -k2,2n -k3,3n
+}
+
+# Put a pgvector version, and the commit its tag points at, in new_manifest.
+set_pgvector() {
+  local commit
+  commit="$(gh_curl "https://api.github.com/repos/pgvector/pgvector/commits/v$1" | jq -r '.sha')"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "error: could not resolve the commit of pgvector v$1" >&2; exit 1; }
+  new_manifest="$(jq --arg v "$1" --arg c "$commit" '.pgvector = $v | .pgvector_commit = $c' <<<"$new_manifest")"
 }
 
 # --- postgres alpine: current multi-arch index digest per major. ---
@@ -85,14 +94,14 @@ summary=""
 if [ "$ALLOW_MAJOR" = "1" ]; then
   if [ "${newest%%.*}" -gt "$cur_major" ]; then
     changed=1
-    new_manifest="$(jq --arg v "$newest" '.pgvector = $v' <<<"$new_manifest")"
+    set_pgvector "$newest"
     summary+="- pgvector: \`${cur_pgvector}\` -> \`${newest}\` (major version)"$'\n'
   fi
 else
   same_major="$(grep -E "^${cur_major}\." <<<"$versions" | tail -1)"
   if [ "$same_major" != "$cur_pgvector" ]; then
     changed=1
-    new_manifest="$(jq --arg v "$same_major" '.pgvector = $v' <<<"$new_manifest")"
+    set_pgvector "$same_major"
     summary+="- pgvector: \`${cur_pgvector}\` -> \`${same_major}\`"$'\n'
   fi
 
@@ -123,7 +132,7 @@ fi
 
 printf '%s\n' "$new_manifest" > "$MANIFEST"
 
-# Re-render the variant Dockerfiles from the updated manifest.
+# Re-render the variant Dockerfiles and the tags in the examples.
 "${REPO_ROOT}/scripts/render-dockerfiles.sh" >/dev/null
 
 echo "UPSTREAM DRIFT DETECTED"

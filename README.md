@@ -33,7 +33,7 @@ There are also [Docker Compose examples](./examples).
 
 | Tag | What you get |
 |---|---|
-| `:18-1.0.0` | Postgres 18 with pgvector 1.0.0. **Best for real data** |
+| `:18-1.0.0` | Postgres 18 with that pgvector version. **Best for real data** |
 | `:18.7-1.0.0` | The same, on an exact Postgres version |
 | `:18` | The newest pgvector on Postgres 18 |
 | `:latest` | The same as `:18` |

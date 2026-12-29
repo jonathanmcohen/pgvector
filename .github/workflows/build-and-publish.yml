@@ -4,8 +4,8 @@ name: build-and-publish
 # to GHCR. Flow per major:
 #   build (native amd64 + native arm64, in parallel)
 #     -> load image locally -> smoke-test -> push BY DIGEST (no tag yet)
-#   merge: assemble the multi-arch manifest list and apply the real tags,
-#          then cosign-sign + SBOM-attest the final image.
+#   merge: assemble the multi-arch index without a tag, sign it, attach the
+#          SBOM, and only then move the public tags to it.
 # A Postgres major gets its tags only when BOTH its arches pass. One failing major
 # does not hold back the others, but the run still ends red, and check-upstream
 # starts it again the next day.
@@ -32,11 +32,9 @@ on:
       - '.github/workflows/test-images.yml'
   workflow_dispatch:
 
+# Each job adds only what it needs.
 permissions:
   contents: read
-  packages: write       # push to GHCR
-  id-token: write       # cosign keyless (Sigstore OIDC)
-  attestations: write
 
 # One publish at a time: two would race for the same tags.
 concurrency:
@@ -57,7 +55,7 @@ jobs:
       pgvector: ${{ steps.facts.outputs.pgvector }}
       latest_target: ${{ steps.facts.outputs.latest_target }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # A re-run uses the commit of the original run. If main has moved on, that
       # would point the tags back at older images.
       - name: Refuse to re-run an old publish
@@ -90,16 +88,19 @@ jobs:
           - { runner: ubuntu-24.04-arm,  platform: linux/arm64, suffix: arm64 }
     runs-on: ${{ matrix.arch.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write       # push to GHCR
     env:
       TEST_IMAGE: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
       MAJOR: ${{ matrix.major }}
       PGVECTOR: ${{ needs.prepare.outputs.pgvector }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/login-action@v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -109,13 +110,11 @@ jobs:
       #    No saved cache (cache-from): a cached build would skip `apk upgrade`
       #    and publish without the current Alpine security fixes.
       - name: Build (load, single-arch)
-        uses: docker/build-push-action@v7.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: variants/${{ matrix.major }}/Dockerfile
           platforms: ${{ matrix.arch.platform }}
-          build-args: |
-            PGVECTOR_VERSION=${{ needs.prepare.outputs.pgvector }}
           load: true
           tags: ${{ env.TEST_IMAGE }}
 
@@ -140,7 +139,7 @@ jobs:
       #     owns its Go version), so blocking on them would wedge every publish.
       #     They're surfaced by the informational report below instead.
       - name: Trivy gate (fail on fixable OS HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
           severity: HIGH,CRITICAL
@@ -151,7 +150,7 @@ jobs:
 
       - name: Trivy full report (informational, non-blocking)
         if: always()
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: pgvector-build:${{ matrix.major }}-${{ matrix.arch.suffix }}
           severity: HIGH,CRITICAL
@@ -162,13 +161,15 @@ jobs:
       #    left in this job's builder; the next step proves that it did.
       - name: Push by digest
         id: push
-        uses: docker/build-push-action@v7.4.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: variants/${{ matrix.major }}/Dockerfile
           platforms: ${{ matrix.arch.platform }}
-          build-args: |
-            PGVECTOR_VERSION=${{ needs.prepare.outputs.pgvector }}
+          # Known only now. Labels are not part of the layers.
+          labels: |
+            org.opencontainers.image.version=${{ steps.postgres.outputs.version }}-${{ needs.prepare.outputs.pgvector }}
+            org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Check that the pushed image is the tested one
@@ -188,7 +189,7 @@ jobs:
           echo "${{ steps.push.outputs.digest }} ${{ steps.postgres.outputs.version }}" \
             > "digests/${{ matrix.major }}-${{ matrix.arch.suffix }}"
 
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ matrix.major }}-${{ matrix.arch.suffix }}
           path: digests/${{ matrix.major }}-${{ matrix.arch.suffix }}
@@ -196,7 +197,9 @@ jobs:
           retention-days: 1
 
   # ---------------------------------------------------------------------------
-  # Assemble the multi-arch manifest list per major, apply all tags, sign + SBOM.
+  # Assemble the multi-arch index per major, sign it, attach the SBOM, then move
+  # the tags. Everything before the last step works on a digest, so a failure
+  # leaves the public tags on the last good images.
   # Runs even when some builds failed: each major checks its own two digests.
   # ---------------------------------------------------------------------------
   merge:
@@ -207,31 +210,34 @@ jobs:
       matrix:
         major: ${{ fromJSON(needs.prepare.outputs.majors) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write       # push to GHCR
+      id-token: write       # cosign keyless (Sigstore OIDC)
+    env:
+      MAJOR: ${{ matrix.major }}
+      PGVECTOR: ${{ needs.prepare.outputs.pgvector }}
+      LATEST_TARGET: ${{ needs.prepare.outputs.latest_target }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - uses: docker/setup-buildx-action@v4.4.1
-
-      - uses: docker/login-action@v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-${{ matrix.major }}-*
           path: digests
           merge-multiple: true
 
-      - name: Create manifest list with tags
-        id: manifest
+      - name: Push the multi-arch index, without a tag
+        id: index
         run: |
           set -euo pipefail
-          PGVECTOR='${{ needs.prepare.outputs.pgvector }}'
-          LATEST_TARGET='${{ needs.prepare.outputs.latest_target }}'
-          MAJOR='${{ matrix.major }}'
-
           # Both arches must have passed, with the same Postgres version.
           refs=()
           PATCH=""
@@ -245,73 +251,72 @@ jobs:
             refs+=("${IMAGE}@${digest}")
           done
 
-          # Tag set (per spec): moving, pinned, fully-pinned, + latest alias.
-          tags=(
-            "${IMAGE}:${MAJOR}"
-            "${IMAGE}:${MAJOR}-${PGVECTOR}"
-            "${IMAGE}:${PATCH}-${PGVECTOR}"
-          )
-          if [ "${MAJOR}" = "${LATEST_TARGET}" ]; then
-            tags+=("${IMAGE}:latest")
-          fi
+          # A digest as the target pushes the index without a tag. The digest is
+          # the hash of the index, which --dry-run prints.
+          index="$(docker buildx imagetools create --dry-run "${refs[@]}")"
+          digest="sha256:$(printf '%s' "$index" | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools create -t "${IMAGE}@${digest}" "${refs[@]}"
+          docker buildx imagetools inspect "${IMAGE}@${digest}"
 
-          targs=()
-          for t in "${tags[@]}"; do targs+=("-t" "$t"); done
-          echo "creating: ${tags[*]}"
-          docker buildx imagetools create "${targs[@]}" "${refs[@]}"
-
-          # Resolve the final multi-arch manifest digest for signing/attestation.
-          digest="$(docker buildx imagetools inspect "${IMAGE}:${MAJOR}-${PGVECTOR}" --format '{{.Manifest.Digest}}')"
+          echo "ref=${IMAGE}@${digest}" >> "$GITHUB_OUTPUT"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
-          echo "primary=${IMAGE}:${MAJOR}-${PGVECTOR}" >> "$GITHUB_OUTPUT"
-          echo "published ${IMAGE}:${MAJOR}-${PGVECTOR} @ ${digest}"
+          echo "patch=${PATCH}" >> "$GITHUB_OUTPUT"
 
-      - uses: sigstore/cosign-installer@v3.9.1
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
 
+      # Sign the multi-arch index only (NOT --recursive): verifying the index
+      # signature is sufficient and avoids a separate .sig per arch child, which
+      # otherwise triples the artifact count on the package page.
       - name: Cosign sign (keyless)
         env:
           COSIGN_YES: "true"
-        run: |
-          # Sign the multi-arch index only (NOT --recursive): verifying the index
-          # signature is sufficient and avoids a separate .sig per arch child,
-          # which otherwise triples the artifact count on the package page.
-          cosign sign "${IMAGE}@${{ steps.manifest.outputs.digest }}"
+          REF: ${{ steps.index.outputs.ref }}
+        run: cosign sign "$REF"
 
-      # Pinned to an exact version, like trivy-action above. On a floating v0 any
-      # minor may break under semver, and this step runs AFTER the tags have
-      # already been moved - so a breaking release leaves tags pointing at images
-      # with no SBOM attached rather than failing before anything is published.
       - name: Generate SBOM
-        uses: anchore/sbom-action@v0.24.2
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
         with:
-          image: ${{ steps.manifest.outputs.primary }}
+          image: ${{ steps.index.outputs.ref }}
           format: spdx-json
           output-file: sbom.spdx.json
+          upload-artifact: false
 
       - name: Attest SBOM
         env:
           COSIGN_YES: "true"
-        run: |
-          # NB: cosign attest has no --recursive flag (only cosign sign does);
-          # the predicate attaches to the manifest-list digest.
-          cosign attest \
-            --predicate sbom.spdx.json \
-            --type spdxjson \
-            "${IMAGE}@${{ steps.manifest.outputs.digest }}"
+          REF: ${{ steps.index.outputs.ref }}
+        run: cosign attest --predicate sbom.spdx.json --type spdxjson "$REF"
 
-      - name: Summary
+      # Last, so that a public tag never points at an unsigned image.
+      - name: Move the tags
+        env:
+          REF: ${{ steps.index.outputs.ref }}
+          DIGEST: ${{ steps.index.outputs.digest }}
+          PATCH: ${{ steps.index.outputs.patch }}
         run: |
+          set -euo pipefail
+          tags=("${MAJOR}" "${MAJOR}-${PGVECTOR}" "${PATCH}-${PGVECTOR}")
+          if [ "$MAJOR" = "$LATEST_TARGET" ]; then tags+=(latest); fi
+
+          targs=()
+          for t in "${tags[@]}"; do targs+=(-t "${IMAGE}:${t}"); done
+          docker buildx imagetools create "${targs[@]}" "$REF"
+
+          for t in "${tags[@]}"; do
+            got="$(docker buildx imagetools inspect "${IMAGE}:${t}" --format '{{.Manifest.Digest}}')"
+            [ "$got" = "$DIGEST" ] || { echo ":${t} is ${got}, but ${DIGEST} was signed" >&2; exit 1; }
+          done
+
           {
-            echo "### Published PG ${{ matrix.major }}"
+            echo "### Published PG ${MAJOR}"
             echo ""
-            echo "- digest: \`${{ steps.manifest.outputs.digest }}\`"
-            echo "- pgvector: \`${{ needs.prepare.outputs.pgvector }}\`"
-            docker buildx imagetools inspect "${IMAGE}:${{ matrix.major }}-${{ needs.prepare.outputs.pgvector }}"
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "- digest: \`${DIGEST}\`"
+            echo "- tags: ${tags[*]}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------
   # Auto-release: once ALL majors are published, cut a dated git tag + GitHub
-  # Release. Only when manifest.json differs from the last release, so a weekly
+  # Release. Only when a version differs from the last release, so a weekly
   # rebuild makes no release, and a bump whose first publish failed still gets
   # one when a later run succeeds. A same-day repeat gets a .N suffix.
   # ---------------------------------------------------------------------------
@@ -321,7 +326,7 @@ jobs:
     permissions:
       contents: write       # push the tag + create the Release
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0     # full history for the changelog
 
@@ -333,9 +338,14 @@ jobs:
           set -euo pipefail
 
           PREV="$(git tag --list '*-pgvector*' --sort=-creatordate | head -1 || true)"
-          if [ -n "$PREV" ] && git diff --quiet "$PREV" HEAD -- manifest.json; then
-            echo "manifest.json is the same as in ${PREV} - no release"
-            exit 0
+          versions() { jq -S '{pg_majors, pgvector, alpine_digests}'; }
+          if [ -n "$PREV" ]; then
+            old="$(git show "${PREV}:manifest.json" | versions)"
+            new="$(versions < manifest.json)"
+            if [ "$old" = "$new" ]; then
+              echo "the versions are the same as in ${PREV} - no release"
+              exit 0
+            fi
           fi
 
           DATE="$(date -u +%Y.%m.%d)"
@@ -418,7 +428,7 @@ jobs:
       issues: write
       actions: read
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The release job only succeeds when every major was published.

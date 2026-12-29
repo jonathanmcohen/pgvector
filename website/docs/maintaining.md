@@ -9,20 +9,20 @@ description: Notes for working on this repository.
 
 | Path | What it is |
 |---|---|
-| `manifest.json` | The versions: Postgres, pgvector, base image digests, and where `:latest` points |
+| `manifest.json` | The versions: Postgres, pgvector and its commit, base image digests, and where `:latest` points |
 | `Dockerfile.template` | The Dockerfile every version is made from |
 | `variants/` | The generated Dockerfiles. Do not edit them |
-| `scripts/render-dockerfiles.sh` | Makes `variants/` from the two files above |
+| `scripts/render-dockerfiles.sh` | Makes `variants/` from the two files above, and updates the tags in the README and `examples/` |
 | `scripts/check-upstream.sh` | Looks for new versions |
 | `scripts/smoke-test.sh` | Tests an image |
 | `scripts/report-run.sh` | Opens, updates and closes the issue about a failing workflow |
-| `scripts/prune-ghcr.sh` | Deletes old, untagged images. Run by hand |
+| `scripts/prune-ghcr.sh` | Deletes old images that no tag uses, with their signatures. Run by hand |
 | `website/` | This site |
 
 ## Change an image
 
 1. Edit `Dockerfile.template` or `manifest.json`.
-2. Run `scripts/render-dockerfiles.sh`. It needs `jq`.
+2. Run `scripts/render-dockerfiles.sh`. It needs `jq`. When you change `pgvector` by hand, set `pgvector_commit` to the commit of its tag as well.
 3. Build and test one version:
 
    ```bash
@@ -63,19 +63,18 @@ For any other change that should not publish, such as a script fix, put `[skip c
 
 ## Update GitHub Actions
 
-Dependabot opens one pull request a week for actions, with `[skip ci]` in the title. Check that it is still there when you merge. The marker also skips the image tests, so run `test-images` by hand on that branch first. The new versions are used in the next publish.
+Each action is locked to a commit, with its version in a comment. A tag can be moved to other code, but a commit cannot.
 
-**Two actions are updated by hand:** `sigstore/cosign-installer` and `anchore/sbom-action`. They run after the tags have moved, so a broken version would leave images unsigned.
+Dependabot opens one pull request a week, with `[skip ci]` in the title. It waits until a version is a week old.
 
-1. Update one of them in its own pull request.
-2. Merge it without `[skip ci]` anywhere in the commit message.
-3. Watch the publish. The signing and SBOM steps must pass for every Postgres version.
+1. Check that `[skip ci]` is still in the title when you merge. It also skips the image tests, so run `test-images` by hand on that branch first.
+2. The new versions are used in the next publish. If signing breaks, the tags stay on the last good images and an issue opens.
 
-Version 4 of `cosign-installer` stores signatures in a new format. Check it with the commands in [Verify an image](./verify.md).
+Major versions of `sigstore/cosign-installer` are updated by hand. Version 4 stores signatures in a new format, so check it with the commands in [Verify an image](./verify.md).
 
 ## Delete old images
 
-`scripts/prune-ghcr.sh` lists the images that no tag uses. Add `--apply` to delete them.
+`scripts/prune-ghcr.sh` lists the images that no tag uses, and their signatures. Add `--apply` to delete them. Do not run it while a publish is running.
 
 Do not use GitHub's own "delete untagged versions" button. It also deletes parts of images that are still in use. The notes at the top of the script explain what to check first.
 
