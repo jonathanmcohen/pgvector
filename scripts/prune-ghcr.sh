@@ -25,7 +25,8 @@
 # belongs to: sha256-<digest>.sig and .att. Those go when their image goes.
 #
 # BEFORE --apply, check two things this script cannot see:
-#   - No publish is running. A new image has no tag until it is signed.
+#   - No publish is running. A new image has no tag until it is signed. As a
+#     safeguard, nothing less than a day old is listed.
 #   - No container still needs an old image. A deleted image cannot be pulled
 #     again. Look for the digest of each running container in the list below:
 #       docker inspect <container> --format '{{range .RepoDigests}}{{.}}{{end}}'
@@ -76,7 +77,9 @@ while IFS= read -r digest; do
     echo "       Aborting rather than treating its children as orphans." >&2
     exit 1
   fi
-  keep+=$'\n'"$(printf '%s' "$raw" | jq -r '.manifests[]?.digest // empty')"
+  # -e: stop on an empty answer, or one without manifests.
+  children="$(printf '%s' "$raw" | jq -er '.manifests[].digest')"
+  keep+=$'\n'"$children"
 done <<<"$live"
 
 keep="$(printf '%s\n' "$keep" | sort -u)"
@@ -90,6 +93,7 @@ orphans="$(echo "$versions_json" | jq -s --arg keep "$keep" --arg cosign "$COSIG
   | add
   | map(select(
       ($kept[.name] | not)
+      and (.created_at | fromdateiso8601) < (now - 86400)
       and all(.metadata.container.tags[]?;
               test($cosign) and ($kept["sha256:" + .[7:71]] | not))
     ))
@@ -99,10 +103,7 @@ count="$(echo "$orphans" | jq 'length')"
 echo "    ${count} orphaned versions"
 
 if [ "$count" -eq 0 ]; then echo "==> Nothing to prune."; exit 0; fi
-# `|| true` is required: under `set -o pipefail`, `head -40` closes the pipe once
-# it has its 40 lines, jq dies on SIGPIPE, and the pipeline returns 141.
-echo "$orphans" | jq -r '.[] | "    \(.created)  \(.name)  \(.tags[0] // "" | if . == "" then "" else "signature or SBOM" end)"' \
-  | { if [ "$APPLY" -eq 0 ]; then cat; else head -40; fi; } || true
+echo "$orphans" | jq -r '.[] | "    \(.created)  \(.name)\(if .tags[0] then "  signature or SBOM" else "" end)"'
 
 if [ "$APPLY" -eq 0 ]; then
   echo
