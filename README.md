@@ -11,7 +11,7 @@ Postgres Docker images with [pgvector](https://github.com/pgvector/pgvector) alr
 - Built on the official Postgres Alpine images
 - Checked every day for new versions
 
-**[Read the docs](https://jonathanmcohen.github.io/pgvector/)**
+**[Read the docs](https://pgvector.jonco.dev/)**
 
 ## Quick start
 
@@ -38,7 +38,7 @@ There are also [Docker Compose examples](./examples).
 | `:18` | The newest pgvector on Postgres 18 |
 | `:latest` | The same as `:18` |
 
-A new major version of Postgres cannot open data from an older one, so do not use `:latest` for a database you want to keep. More in [Choose a tag](https://jonathanmcohen.github.io/pgvector/tags).
+A new major version of Postgres cannot open data from an older one, so do not use `:latest` for a database you want to keep. More in [Choose a tag](https://pgvector.jonco.dev/tags).
 
 ## Upgrading
 
@@ -48,13 +48,13 @@ A new image does not update pgvector in your existing databases. After you pull 
 ALTER EXTENSION vector UPDATE;
 ```
 
-Read [Upgrade](https://jonathanmcohen.github.io/pgvector/upgrading) first, above all for pgvector 1.0 or a new major version of Postgres.
+Read [Upgrade](https://pgvector.jonco.dev/upgrading) first, above all for pgvector 1.0 or a new major version of Postgres.
 
 ## Help and development
 
-- [Troubleshooting](https://jonathanmcohen.github.io/pgvector/troubleshooting)
-- [How updates work](https://jonathanmcohen.github.io/pgvector/how-updates-work)
-- [Maintain the project](https://jonathanmcohen.github.io/pgvector/maintaining)
+- [Troubleshooting](https://pgvector.jonco.dev/troubleshooting)
+- [How updates work](https://pgvector.jonco.dev/how-updates-work)
+- [Maintain the project](https://pgvector.jonco.dev/maintaining)
 - [Report a problem](https://github.com/jonathanmcohen/pgvector/issues)
 
 ## License
