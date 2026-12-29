@@ -1,4 +1,4 @@
-# All four Postgres majors side by side, each fully pinned (production style).
+# Every Postgres major side by side, each fully pinned (production style).
 # Distinct host ports + named volumes so they coexist on one host.
 #
 #   docker compose -f examples/docker-compose.all-majors.yml up -d
@@ -9,7 +9,7 @@
 # Host port convention: 54<major> -> container 5432.
 services:
   pg15:
-    image: ghcr.io/jonathanmcohen/pgvector:15-0.8.7
+    image: ghcr.io/jonathanmcohen/pgvector:15-1.0.0
     container_name: pgvector15
     restart: unless-stopped
     environment:
@@ -26,7 +26,7 @@ services:
       retries: 5
 
   pg16:
-    image: ghcr.io/jonathanmcohen/pgvector:16-0.8.7
+    image: ghcr.io/jonathanmcohen/pgvector:16-1.0.0
     container_name: pgvector16
     restart: unless-stopped
     environment:
@@ -43,7 +43,7 @@ services:
       retries: 5
 
   pg17:
-    image: ghcr.io/jonathanmcohen/pgvector:17-0.8.7
+    image: ghcr.io/jonathanmcohen/pgvector:17-1.0.0
     container_name: pgvector17
     restart: unless-stopped
     environment:
@@ -60,7 +60,7 @@ services:
       retries: 5
 
   pg18:
-    image: ghcr.io/jonathanmcohen/pgvector:18-0.8.7
+    image: ghcr.io/jonathanmcohen/pgvector:18-1.0.0
     container_name: pgvector18
     restart: unless-stopped
     environment:
@@ -78,8 +78,27 @@ services:
       timeout: 5s
       retries: 5
 
+  pg19:
+    image: ghcr.io/jonathanmcohen/pgvector:19-1.0.0
+    container_name: pgvector19
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: change_me
+      POSTGRES_DB: app
+    ports:
+      - "5419:5432"
+    volumes:
+      # As for PG 18.
+      - pg19data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d app"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
 volumes:
   pg15data:
   pg16data:
   pg17data:
   pg18data:
+  pg19data:

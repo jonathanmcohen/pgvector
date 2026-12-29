@@ -8,10 +8,26 @@ description: How a new version becomes a published image.
 New versions of Postgres, Alpine Linux and pgvector are picked up automatically.
 
 1. **Check.** Once a day, a job looks for a new pgvector version or a new official Postgres image.
-2. **Test.** If there is one, the job builds the `amd64` images and runs a real vector search on each.
-3. **Merge.** If the tests pass, the version change is merged.
-4. **Build.** Every Postgres version is built and tested on both `amd64` and `arm64`, then scanned for known security flaws.
-5. **Publish.** If everything passes, the tags move to the new images, and the images are signed.
-6. **Release.** A [GitHub release](https://github.com/jonathanmcohen/pgvector/releases) records the versions.
+2. **Test.** It builds every image for `amd64` and `arm64` and tests each one.
+3. **Merge.** If all the tests pass, the version change is merged.
+4. **Publish.** The images are built and tested again, the tags move to them, and they are signed.
+5. **Release.** A [GitHub release](https://github.com/jonathanmcohen/pgvector/releases) records the new versions.
 
-If a build fails, the tags stay on the last good images. `main` can therefore be ahead of what is published.
+## What is tested
+
+- pgvector is the right version, and gives correct results for every vector type.
+- Both index types, HNSW and IVFFlat, are built and used.
+- A database made by the last published image still opens, and pgvector upgrades in it.
+- There is no serious security flaw in the Alpine packages that already has a fix.
+
+## Security fixes
+
+The images are rebuilt about once a week with the current Alpine packages, even when there is no new version.
+
+## Major pgvector versions
+
+A new major version, such as 2.0, can change how searches behave. It waits for the maintainer to read the upgrade notes and approve it. Until then, you keep getting updates for the current version.
+
+## When something fails
+
+The tags stay on the last good images. If only one Postgres version fails, the others are still published. The job tries again the next day.

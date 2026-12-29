@@ -22,8 +22,8 @@ LABEL com.jonco.postgres.major="15"
 # major) guarantees the match across Alpine bumps. Build deps are dropped after.
 RUN set -eux; \
     # Pull current Alpine security patches first: the pinned base can lag the
-    # repo (e.g. c-ares CVE-2026-33630 fixed in 1.34.8-r0 while the base still
-    # shipped 1.34.6-r0), and the Trivy gate blocks publishing fixable CVEs.
+    # repo, and the Trivy gate blocks publishing fixable CVEs. This only works
+    # when the step really runs, so the workflows build without a saved cache.
     apk upgrade --no-cache; \
     apk add --no-cache --virtual .build-deps \
         build-base \
@@ -32,6 +32,18 @@ RUN set -eux; \
     git clone --depth 1 --branch "v${PGVECTOR_VERSION}" \
         https://github.com/pgvector/pgvector.git /tmp/pgvector; \
     cd /tmp/pgvector; \
+    # pgvector 1.0.0 has two bugs on Alpine (musl). Both are fixed upstream but
+    # not in a release yet. These edits are the upstream fixes, and change
+    # nothing in a version that already has them:
+    #   59989d2a: does not compile on arm64 (pgvector issue 1087)
+    #   e5e354d0: JIT-compiled distance queries end the session (issue 1106)
+    sed -i \
+        -e 's/HALF_MAX FLT16_MAX$/HALF_MAX __FLT16_MAX__/' \
+        -e '/USE_DISPATCH/s/defined(__gnu_linux__)/defined(__GLIBC__)/' \
+        src/halfvec.h; \
+    if grep -nE 'HALF_MAX FLT16_MAX|USE_DISPATCH.*__gnu_linux__' src/halfvec.h; then \
+        echo "the musl fixes did not apply" >&2; exit 1; \
+    fi; \
     make OPTFLAGS=""; \
     make install; \
     cd /; \

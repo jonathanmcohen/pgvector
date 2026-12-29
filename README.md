@@ -6,7 +6,7 @@
 
 Postgres Docker images with [pgvector](https://github.com/pgvector/pgvector) already installed, so you can store vectors and search them right away.
 
-- Postgres 15, 16, 17 and 18
+- Postgres 15, 16, 17, 18 and 19
 - `amd64` and `arm64`
 - Built on the official Postgres Alpine images
 - Checked every day for new versions
@@ -33,9 +33,9 @@ There are also [Docker Compose examples](./examples).
 
 | Tag | What you get |
 |---|---|
-| `:17-0.8.7` | Postgres 17 with pgvector 0.8.7. **Best for real data** |
-| `:17.12-0.8.7` | The same, on an exact Postgres version |
-| `:17` | The newest pgvector on Postgres 17 |
+| `:18-1.0.0` | Postgres 18 with pgvector 1.0.0. **Best for real data** |
+| `:18.7-1.0.0` | The same, on an exact Postgres version |
+| `:18` | The newest pgvector on Postgres 18 |
 | `:latest` | The same as `:18` |
 
 A new major version of Postgres cannot open data from an older one, so do not use `:latest` for a database you want to keep. More in [Choose a tag](https://jonathanmcohen.github.io/pgvector/tags).
