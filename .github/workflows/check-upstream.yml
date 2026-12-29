@@ -56,7 +56,7 @@ jobs:
       - name: Open bump PR
         if: steps.drift.outputs.drift == 'true'
         id: pr
-        uses: peter-evans/create-pull-request@v8.1.4
+        uses: peter-evans/create-pull-request@v8.1.5
         with:
           branch: bot/upstream-bump
           commit-message: "chore: bump postgres/pgvector"
@@ -159,7 +159,7 @@ jobs:
       - name: Open major version PR
         if: steps.drift.outputs.drift == 'true'
         id: pr
-        uses: peter-evans/create-pull-request@v8.1.4
+        uses: peter-evans/create-pull-request@v8.1.5
         with:
           branch: bot/pgvector-major
           commit-message: "feat: move to a new major pgvector version"
